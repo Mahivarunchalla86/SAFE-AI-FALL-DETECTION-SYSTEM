@@ -1,0 +1,153 @@
+import cv2
+import time
+import mediapipe as mp
+from twilio.rest import Client
+import pygame
+
+# ================= BUZZER =================
+pygame.mixer.init()
+BUZZER_PATH = r"C:\Users\mahiv\PycharmProjects\safe_ai_fall_detection_by_mahi\buzzer.mp3\buzzer\buzzer.mp3"
+
+def buzzer_on():
+    pygame.mixer.music.load(BUZZER_PATH)
+    pygame.mixer.music.play(-1)
+
+def buzzer_off():
+    pygame.mixer.music.stop()
+
+# ================= TWILIO =================
+ACCOUNT_SID = 'ACee9a7530c8a97933c8c13f5fa0b87bf3'
+AUTH_TOKEN  = '189d2257d0f1f84c541de4922a448b7d'
+TWILIO_PHONE = '+12525843563'
+GUARDIAN_PHONE = '+918639571620'
+
+client = Client(ACCOUNT_SID, AUTH_TOKEN)
+
+def send_sms():
+    client.messages.create(
+        body="⚠ FALL DETECTED! Person is immobile for 6 seconds. Immediate help required.",
+        from_=TWILIO_PHONE,
+        to=GUARDIAN_PHONE
+    )
+
+def make_call():
+    client.calls.create(
+        twiml="""
+        <Response>
+            <Say voice="alice">
+                Emergency alert.
+                A fall has been detected.
+                The person is not moving.
+                Please check immediately.
+            </Say>
+        </Response>
+        """,
+        from_=TWILIO_PHONE,
+        to=GUARDIAN_PHONE
+    )
+
+# ================= MEDIAPIPE =================
+mp_pose = mp.solutions.pose
+pose = mp_pose.Pose(min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5)
+draw = mp.solutions.drawing_utils
+
+# ================= THRESHOLDS =================
+GROUND_Y_THRESH = 0.70
+HIP_GROUND_THRESH = 0.70
+HORIZONTAL_THRESH = 0.22
+IMMOBILE_THRESH = 0.006
+CONFIRM_TIME = 6   # EXACT 6 seconds
+
+# ================= STATE =================
+on_ground_time = None
+prev_vert_diff = None
+fall_confirmed = False
+alert_sent = False
+
+# ================= VIDEO =================
+cap = cv2.VideoCapture(0)
+
+while cap.isOpened():
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    result = pose.process(rgb)
+
+    if result.pose_landmarks:
+        lm = result.pose_landmarks.landmark
+
+        shoulder = lm[mp_pose.PoseLandmark.LEFT_SHOULDER]
+        hip = lm[mp_pose.PoseLandmark.LEFT_HIP]
+        lw = lm[mp_pose.PoseLandmark.LEFT_WRIST]
+        rw = lm[mp_pose.PoseLandmark.RIGHT_WRIST]
+        la = lm[mp_pose.PoseLandmark.LEFT_ANKLE]
+        ra = lm[mp_pose.PoseLandmark.RIGHT_ANKLE]
+
+        # -------- POSTURE / GROUND CHECK --------
+        vert_diff = abs(shoulder.y - hip.y)
+        horizontal = vert_diff < HORIZONTAL_THRESH
+        hip_near_ground = hip.y > HIP_GROUND_THRESH
+        limb_on_ground = (
+            lw.y > GROUND_Y_THRESH or
+            rw.y > GROUND_Y_THRESH or
+            la.y > GROUND_Y_THRESH or
+            ra.y > GROUND_Y_THRESH
+        )
+
+        on_ground = horizontal or hip_near_ground or limb_on_ground
+
+        # -------- MOVEMENT --------
+        movement = 0
+        if prev_vert_diff is not None:
+            movement = abs(prev_vert_diff - vert_diff)
+        prev_vert_diff = vert_diff
+
+        # -------- IMMOBILITY TIMER --------
+        if on_ground and movement < IMMOBILE_THRESH:
+            if on_ground_time is None:
+                on_ground_time = time.time()
+        else:
+            on_ground_time = None
+            fall_confirmed = False
+            buzzer_off()
+            alert_sent = False
+
+        # -------- CONFIRM FALL AFTER 6 SECONDS --------
+        if on_ground_time:
+            elapsed = time.time() - on_ground_time
+            if elapsed >= CONFIRM_TIME:
+                fall_confirmed = True
+
+        # -------- ALERTS --------
+        if fall_confirmed:
+            cv2.putText(frame, "FALL CONFIRMED",
+                        (40, 80),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        1.2, (0, 0, 255), 3)
+
+            if not alert_sent:
+                buzzer_on()     # 🔊 BUZZER
+                send_sms()      # 📩 SMS
+                make_call()     # 📞 CALL
+                alert_sent = True
+
+        draw.draw_landmarks(frame, result.pose_landmarks,
+                            mp_pose.POSE_CONNECTIONS)
+
+        # -------- DEBUG --------
+        cv2.putText(frame,
+                    f"OnGround:{on_ground} Move:{movement:.3f}",
+                    (20, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6, (255,255,0), 2)
+
+    cv2.imshow("Final Fall Detection (6s + SMS + Call)", frame)
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+cap.release()
+buzzer_off()
+cv2.destroyAllWindows() WHICH MODEL IS USED HERE
